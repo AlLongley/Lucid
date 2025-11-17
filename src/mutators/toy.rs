@@ -709,3 +709,320 @@ impl ToyMutator {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Helper to create a test config and corpus
+    fn create_test_corpus() -> Corpus {
+        use crate::config::Config;
+        use tempfile::TempDir;
+
+        let temp_dir = TempDir::new().unwrap();
+        let output_dir = temp_dir.path().to_str().unwrap().to_string();
+
+        let config = Config {
+            input_max_size: 1024,
+            input_signature: "0123456789ABCDEF0123456789ABCDEF".to_string(),
+            verbose: false,
+            dryrun: false,
+            bochs_image: "/tmp/bochs".to_string(),
+            bochs_args: vec![],
+            mutator_seed: None,
+            seeds_dir: None,
+            output_dir,
+            output_limit: 10_000_000,
+            stat_interval: 1000,
+            sync_interval: 60,
+            icount_timeout: 1_000_000,
+            num_fuzzers: 1,
+            mutator: "toy".to_string(),
+            starved_threshold: 3600,
+            default_starved_threshold: 3600,
+            colorize: false,
+        };
+
+        // Create corpus and add some seed inputs
+        let mut corpus = Corpus::new(&config).unwrap();
+
+        // Add some test inputs to the corpus
+        for i in 0..5 {
+            let input = vec![i as u8; 32];
+            corpus.save_input(&input);
+        }
+
+        // Leak the temp_dir so it doesn't get cleaned up during the test
+        std::mem::forget(temp_dir);
+
+        corpus
+    }
+
+    #[test]
+    fn test_toy_mutator_new_with_seed() {
+        let mutator = ToyMutator::new(Some(12345), 1024);
+
+        assert_eq!(mutator.core.rng, 12345);
+        assert_eq!(mutator.core.max_size, 1024);
+        assert_eq!(mutator.input_len(), 0);
+    }
+
+    #[test]
+    fn test_toy_mutator_new_without_seed() {
+        let mutator1 = ToyMutator::new(None, 1024);
+        let mutator2 = ToyMutator::new(None, 1024);
+
+        // Different seeds should be generated
+        assert_ne!(mutator1.core.rng, mutator2.core.rng);
+    }
+
+    #[test]
+    fn test_toy_mutator_rand() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let r1 = mutator.rand();
+        let r2 = mutator.rand();
+        let r3 = mutator.rand();
+
+        // Random numbers should be different
+        assert_ne!(r1, r2);
+        assert_ne!(r2, r3);
+        assert_ne!(r1, r3);
+    }
+
+    #[test]
+    fn test_toy_mutator_copy_input() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let input = vec![0x41, 0x42, 0x43, 0x44];
+        mutator.copy_input(&input);
+
+        assert_eq!(mutator.input_len(), 4);
+        assert_eq!(mutator.get_input(), input);
+    }
+
+    #[test]
+    fn test_toy_mutator_clear_input() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let input = vec![0x41, 0x42, 0x43, 0x44];
+        mutator.copy_input(&input);
+        assert_eq!(mutator.input_len(), 4);
+
+        mutator.clear_input();
+        assert_eq!(mutator.input_len(), 0);
+    }
+
+    #[test]
+    fn test_toy_mutator_extract_redqueen_fields() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let input = vec![0x41, 0x42, 0x43, 0x44];
+        mutator.copy_input(&input);
+
+        mutator.extract_redqueen_fields();
+
+        // Toy mutator puts entire input in one field
+        assert_eq!(mutator.num_redqueen_fields(), 1);
+        let field = mutator.get_redqueen_field(0).unwrap();
+        assert_eq!(field, input);
+    }
+
+    #[test]
+    fn test_toy_mutator_reassemble_redqueen_fields() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let input = vec![0x41, 0x42, 0x43, 0x44];
+        mutator.copy_input(&input);
+        mutator.extract_redqueen_fields();
+
+        // Modify the field
+        let modified_field = vec![0x45, 0x46];
+        mutator.set_redqueen_field(0, modified_field.clone()).unwrap();
+
+        // Reassemble
+        let result = mutator.reassemble_redqueen_fields();
+        assert!(result.is_ok());
+
+        // Input should now be the modified field
+        assert_eq!(mutator.get_input(), modified_field);
+    }
+
+    #[test]
+    fn test_toy_mutator_mutate_with_corpus() {
+        let mut corpus = create_test_corpus();
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        // Perform mutation
+        let result = mutator.mutate(&mut corpus);
+        assert!(result.is_ok());
+
+        // Should have created an input
+        assert!(mutator.input_len() > 0);
+        assert!(mutator.input_len() <= 1024);
+    }
+
+    #[test]
+    fn test_toy_mutator_mutate_empty_corpus() {
+        use crate::config::Config;
+        use tempfile::TempDir;
+
+        let temp_dir = TempDir::new().unwrap();
+        let output_dir = temp_dir.path().to_str().unwrap().to_string();
+
+        let config = Config {
+            input_max_size: 1024,
+            input_signature: "0123456789ABCDEF0123456789ABCDEF".to_string(),
+            verbose: false,
+            dryrun: false,
+            bochs_image: "/tmp/bochs".to_string(),
+            bochs_args: vec![],
+            mutator_seed: None,
+            seeds_dir: None,
+            output_dir,
+            output_limit: 10_000_000,
+            stat_interval: 1000,
+            sync_interval: 60,
+            icount_timeout: 1_000_000,
+            num_fuzzers: 1,
+            mutator: "toy".to_string(),
+            starved_threshold: 3600,
+            default_starved_threshold: 3600,
+            colorize: false,
+        };
+
+        let mut corpus = Corpus::new(&config).unwrap();
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        // With empty corpus, should generate random input
+        let result = mutator.mutate(&mut corpus);
+        assert!(result.is_ok());
+        assert!(mutator.input_len() > 0);
+    }
+
+    #[test]
+    fn test_toy_mutator_coverage_flag() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        assert!(!mutator.new_coverage());
+
+        mutator.found_coverage(true);
+        assert!(mutator.new_coverage());
+
+        mutator.found_coverage(false);
+        assert!(!mutator.new_coverage());
+    }
+
+    #[test]
+    fn test_toy_mutator_byte_insert() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let input = vec![0x41, 0x42, 0x43, 0x44];
+        mutator.copy_input(&input);
+
+        let initial_len = mutator.input_len();
+        mutator.byte_insert();
+
+        // Should have inserted at least one byte
+        assert!(mutator.input_len() > initial_len);
+    }
+
+    #[test]
+    fn test_toy_mutator_byte_overwrite() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let input = vec![0x41, 0x42, 0x43, 0x44];
+        mutator.copy_input(&input);
+
+        let initial_len = mutator.input_len();
+        mutator.byte_overwrite();
+
+        // Length should remain the same
+        assert_eq!(mutator.input_len(), initial_len);
+
+        // But content might have changed (this is probabilistic)
+    }
+
+    #[test]
+    fn test_toy_mutator_byte_delete() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let input = vec![0x41, 0x42, 0x43, 0x44, 0x45, 0x46];
+        mutator.copy_input(&input);
+
+        let initial_len = mutator.input_len();
+        mutator.byte_delete();
+
+        // Should have deleted at least one byte (but not all)
+        assert!(mutator.input_len() < initial_len);
+        assert!(mutator.input_len() > 0);
+    }
+
+    #[test]
+    fn test_toy_mutator_bit_flip() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let input = vec![0x00, 0x00, 0x00, 0x00];
+        mutator.copy_input(&input);
+
+        mutator.bit_flip();
+
+        // At least one bit should have been flipped
+        let output = mutator.get_input();
+        assert_ne!(output, input);
+    }
+
+    #[test]
+    fn test_toy_mutator_grow() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let input = vec![0x41, 0x42];
+        mutator.copy_input(&input);
+
+        let initial_len = mutator.input_len();
+        mutator.grow();
+
+        // Should have grown
+        assert!(mutator.input_len() > initial_len);
+    }
+
+    #[test]
+    fn test_toy_mutator_truncate() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        let input = vec![0x41, 0x42, 0x43, 0x44, 0x45];
+        mutator.copy_input(&input);
+
+        let initial_len = mutator.input_len();
+        mutator.truncate();
+
+        // Should have truncated (but at least 1 byte remains)
+        assert!(mutator.input_len() < initial_len);
+        assert!(mutator.input_len() > 0);
+    }
+
+    #[test]
+    fn test_toy_mutator_generate_random_input() {
+        let mut mutator = ToyMutator::new(Some(12345), 1024);
+
+        mutator.generate_random_input();
+
+        // Should have generated some input
+        assert!(mutator.input_len() > 0);
+        assert!(mutator.input_len() <= 1024);
+    }
+
+    #[test]
+    fn test_magic_numbers_present() {
+        // Just verify the magic numbers array exists and has expected values
+        assert!(MAGIC_NUMBERS.contains(&0));
+        assert!(MAGIC_NUMBERS.contains(&u64::MAX));
+        assert!(MAGIC_NUMBERS.contains(&(u32::MAX as u64)));
+    }
+
+    #[test]
+    fn test_mutation_types_count() {
+        // Verify we have all mutation types defined
+        assert_eq!(MUTATIONS.len(), 12);
+    }
+}

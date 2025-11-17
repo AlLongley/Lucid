@@ -211,6 +211,56 @@ struct fuzz_input {
     --bochs-snapshot-dir /tmp/lucid_snapshot/
 ```
 
+# Testing
+Lucid includes a comprehensive test suite to ensure code quality and correctness.
+
+## Running Tests
+To run all tests (unit tests and integration tests):
+```bash
+cargo test
+```
+
+To run tests with verbose output:
+```bash
+cargo test --verbose
+```
+
+To run only unit tests:
+```bash
+cargo test --lib
+```
+
+To run only integration tests:
+```bash
+cargo test --test '*'
+```
+
+To run tests for a specific module:
+```bash
+cargo test corpus  # Tests for corpus module
+cargo test elf     # Tests for ELF parsing module
+cargo test mutator # Tests for mutator modules
+```
+
+## Test Coverage
+The test suite includes:
+- **Unit Tests**: Located in each module file (`#[cfg(test)]` blocks)
+  - ELF parsing (`src/elf.rs`)
+  - Corpus management (`src/corpus.rs`)
+  - Toy mutator (`src/mutators/toy.rs`)
+- **Integration Tests**: Located in `tests/` directory
+  - Mutator integration tests (`tests/mutator_integration_tests.rs`)
+
+## Continuous Integration
+Tests are automatically run via GitHub Actions on:
+- Pull requests to `main`/`master` branches
+- Pushes to `main`/`master` branches
+
+The CI pipeline also checks:
+- Code formatting with `rustfmt`
+- Linting with `clippy`
+- Build success in release mode
+
 # Documentation
 Right now, we don't have any documentation besides the blog series: https://h0mbre.github.io/New_Fuzzer_Project/
 

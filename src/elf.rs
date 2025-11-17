@@ -458,3 +458,243 @@ pub fn parse_elf(data: &[u8]) -> Result<Elf, LucidErr> {
         data: data.to_vec(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Helper function to create a minimal valid ELF header
+    fn create_minimal_elf_header() -> Vec<u8> {
+        let mut header = vec![0u8; ELF_HDR_SIZE];
+
+        // ELF magic number
+        header[0x0..0x4].copy_from_slice(&[0x7F, 0x45, 0x4C, 0x46]);
+
+        // 64-bit
+        header[0x4] = 2;
+
+        // Little-endian
+        header[0x5] = 1;
+
+        // Version 1
+        header[0x6] = 1;
+
+        // OS ABI (Linux)
+        header[0x7] = 3;
+
+        // Type: ET_DYN (shared object)
+        header[0x10] = 0x3;
+
+        // Entry point (arbitrary)
+        header[0x18..0x20].copy_from_slice(&0x1000u64.to_le_bytes());
+
+        // Program header offset (right after ELF header)
+        header[0x20..0x28].copy_from_slice(&(ELF_HDR_SIZE as u64).to_le_bytes());
+
+        // Section header offset (arbitrary, but valid)
+        let shoff = (ELF_HDR_SIZE + PRG_HDR_SIZE) as u64;
+        header[0x28..0x30].copy_from_slice(&shoff.to_le_bytes());
+
+        // ELF header size
+        header[0x34..0x36].copy_from_slice(&(ELF_HDR_SIZE as u16).to_le_bytes());
+
+        // Program header entry size
+        header[0x36..0x38].copy_from_slice(&(PRG_HDR_SIZE as u16).to_le_bytes());
+
+        // Number of program headers (1)
+        header[0x38..0x3A].copy_from_slice(&1u16.to_le_bytes());
+
+        // Section header entry size
+        header[0x3A..0x3C].copy_from_slice(&(SEC_HDR_SIZE as u16).to_le_bytes());
+
+        // Number of section headers (1)
+        header[0x3C..0x3E].copy_from_slice(&1u16.to_le_bytes());
+
+        // Section name string table index
+        header[0x3E..0x40].copy_from_slice(&0u16.to_le_bytes());
+
+        header
+    }
+
+    /// Helper to create a minimal loadable program header with vaddr 0x0
+    fn create_minimal_program_header() -> Vec<u8> {
+        let mut pheader = vec![0u8; PRG_HDR_SIZE];
+
+        // p_type: PT_LOAD (1)
+        pheader[0x0..0x4].copy_from_slice(&1u32.to_le_bytes());
+
+        // p_flags: R+W+X
+        pheader[0x4..0x8].copy_from_slice(&7u32.to_le_bytes());
+
+        // p_offset
+        pheader[0x8..0x10].copy_from_slice(&0x1000u64.to_le_bytes());
+
+        // p_vaddr: 0x0 (required!)
+        pheader[0x10..0x18].copy_from_slice(&0x0u64.to_le_bytes());
+
+        // p_paddr
+        pheader[0x18..0x20].copy_from_slice(&0x0u64.to_le_bytes());
+
+        // p_filesz
+        pheader[0x20..0x28].copy_from_slice(&0x100u64.to_le_bytes());
+
+        // p_memsz (must be >= filesz)
+        pheader[0x28..0x30].copy_from_slice(&0x200u64.to_le_bytes());
+
+        // p_align
+        pheader[0x30..0x38].copy_from_slice(&0x1000u64.to_le_bytes());
+
+        pheader
+    }
+
+    /// Helper to create a minimal section header
+    fn create_minimal_section_header() -> Vec<u8> {
+        vec![0u8; SEC_HDR_SIZE]
+    }
+
+    #[test]
+    fn test_elf_header_parsing_valid() {
+        let header = create_minimal_elf_header();
+        let result = parse_elf_header(&header);
+        assert!(result.is_ok());
+
+        let elf_header = result.unwrap();
+        assert_eq!(elf_header.entry, 0x1000);
+        assert_eq!(elf_header.phoff, ELF_HDR_SIZE as u64);
+        assert_eq!(elf_header.phnum, 1);
+    }
+
+    #[test]
+    fn test_elf_header_bad_magic() {
+        let mut header = create_minimal_elf_header();
+        header[0] = 0x00; // Corrupt magic number
+
+        let result = parse_elf_header(&header);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_elf_header_not_64bit() {
+        let mut header = create_minimal_elf_header();
+        header[0x4] = 1; // Set to 32-bit
+
+        let result = parse_elf_header(&header);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_elf_header_wrong_endianness() {
+        let mut header = create_minimal_elf_header();
+        header[0x5] = 2; // Set to big-endian
+
+        let result = parse_elf_header(&header);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_elf_header_bad_type() {
+        let mut header = create_minimal_elf_header();
+        header[0x10] = 0x1; // ET_REL instead of ET_DYN
+
+        let result = parse_elf_header(&header);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_elf_header_too_small() {
+        let header = vec![0u8; 32]; // Too small
+        let result = parse_elf_header(&header);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_program_header_parsing_valid() {
+        let mut data = create_minimal_elf_header();
+        data.extend(create_minimal_program_header());
+
+        let elf_header = parse_elf_header(&data).unwrap();
+        let result = parse_program_header(&elf_header, &data);
+
+        assert!(result.is_ok());
+        let pheaders = result.unwrap();
+        assert_eq!(pheaders.len(), 1);
+        assert!(pheaders[0].is_load());
+        assert_eq!(pheaders[0].vaddr, 0x0);
+    }
+
+    #[test]
+    fn test_program_header_is_load() {
+        let pheader = ProgramHeader {
+            typ: 1, // PT_LOAD
+            flags: 7,
+            offset: 0,
+            vaddr: 0,
+            paddr: 0,
+            filesz: 0x100,
+            memsz: 0x200,
+            align: 0x1000,
+        };
+
+        assert!(pheader.is_load());
+        assert!(!pheader.is_interp());
+    }
+
+    #[test]
+    fn test_program_header_is_interp() {
+        let pheader = ProgramHeader {
+            typ: 3, // PT_INTERP
+            flags: 4,
+            offset: 0,
+            vaddr: 0,
+            paddr: 0,
+            filesz: 0x20,
+            memsz: 0x20,
+            align: 1,
+        };
+
+        assert!(!pheader.is_load());
+        assert!(pheader.is_interp());
+    }
+
+    #[test]
+    fn test_program_header_filesz_exceeds_memsz() {
+        let mut data = create_minimal_elf_header();
+        let mut pheader = create_minimal_program_header();
+
+        // Make filesz > memsz (invalid for loadable segments)
+        pheader[0x20..0x28].copy_from_slice(&0x300u64.to_le_bytes()); // filesz
+        pheader[0x28..0x30].copy_from_slice(&0x200u64.to_le_bytes()); // memsz
+
+        data.extend(pheader);
+
+        let elf_header = parse_elf_header(&data).unwrap();
+        let result = parse_program_header(&elf_header, &data);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_full_elf_parsing() {
+        let mut data = create_minimal_elf_header();
+        data.extend(create_minimal_program_header());
+        data.extend(create_minimal_section_header());
+
+        let result = parse_elf(&data);
+        assert!(result.is_ok());
+
+        let elf = result.unwrap();
+        assert_eq!(elf.program_headers.len(), 1);
+        assert_eq!(elf.section_headers.len(), 1);
+        assert_eq!(elf.data.len(), data.len());
+    }
+
+    #[test]
+    fn test_elf_parsing_insufficient_data() {
+        // Only ELF header, no program/section headers
+        let data = create_minimal_elf_header();
+        let result = parse_elf(&data);
+
+        // Should fail because we claim to have program/section headers but don't
+        assert!(result.is_err());
+    }
+}

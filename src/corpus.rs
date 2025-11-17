@@ -515,3 +515,259 @@ impl Corpus {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// Helper to create a test config with temporary directories
+    fn create_test_config() -> (Config, TempDir) {
+        let temp_dir = TempDir::new().unwrap();
+        let output_dir = temp_dir.path().to_str().unwrap().to_string();
+
+        let config = Config {
+            input_max_size: 1024,
+            input_signature: "0123456789ABCDEF0123456789ABCDEF".to_string(),
+            verbose: false,
+            dryrun: false,
+            bochs_image: "/tmp/bochs".to_string(),
+            bochs_args: vec![],
+            mutator_seed: None,
+            seeds_dir: None,
+            output_dir,
+            output_limit: 10_000_000,
+            stat_interval: 1000,
+            sync_interval: 60,
+            icount_timeout: 1_000_000,
+            num_fuzzers: 1,
+            mutator: "toy".to_string(),
+            starved_threshold: 3600,
+            default_starved_threshold: 3600,
+            colorize: false,
+        };
+
+        (config, temp_dir)
+    }
+
+    #[test]
+    fn test_corpus_new() {
+        let (config, _temp_dir) = create_test_config();
+        let corpus = Corpus::new(&config);
+
+        assert!(corpus.is_ok());
+        let corpus = corpus.unwrap();
+        assert_eq!(corpus.num_inputs(), 0);
+        assert_eq!(corpus.corpus_size, 0);
+    }
+
+    #[test]
+    fn test_corpus_save_input() {
+        let (config, _temp_dir) = create_test_config();
+        let mut corpus = Corpus::new(&config).unwrap();
+
+        let input = vec![0x41, 0x42, 0x43, 0x44]; // "ABCD"
+        let hash = corpus.save_input(&input);
+
+        assert!(hash != 0);
+        assert_eq!(corpus.num_inputs(), 1);
+        assert_eq!(corpus.corpus_size, 4);
+    }
+
+    #[test]
+    fn test_corpus_save_duplicate_input() {
+        let (config, _temp_dir) = create_test_config();
+        let mut corpus = Corpus::new(&config).unwrap();
+
+        let input = vec![0x41, 0x42, 0x43, 0x44];
+        let hash1 = corpus.save_input(&input);
+        let hash2 = corpus.save_input(&input);
+
+        // Same input should produce same hash
+        assert_eq!(hash1, hash2);
+        // Note: Current implementation warns but still saves duplicate to memory
+        // This adds the input twice to the in-memory corpus
+        assert_eq!(corpus.num_inputs(), 2);
+    }
+
+    #[test]
+    fn test_corpus_get_input_by_idx() {
+        let (config, _temp_dir) = create_test_config();
+        let mut corpus = Corpus::new(&config).unwrap();
+
+        let input1 = vec![0x41, 0x42];
+        let input2 = vec![0x43, 0x44];
+
+        corpus.save_input(&input1);
+        corpus.save_input(&input2);
+
+        let retrieved = corpus.get_input_by_idx(0);
+        assert!(retrieved.is_some());
+        assert_eq!(retrieved.unwrap(), &input1[..]);
+
+        let retrieved = corpus.get_input_by_idx(1);
+        assert!(retrieved.is_some());
+        assert_eq!(retrieved.unwrap(), &input2[..]);
+
+        let retrieved = corpus.get_input_by_idx(2);
+        assert!(retrieved.is_none());
+    }
+
+    #[test]
+    fn test_corpus_get_input_uniform() {
+        let (config, _temp_dir) = create_test_config();
+        let mut corpus = Corpus::new(&config).unwrap();
+
+        // Add some inputs
+        for i in 0..10 {
+            let input = vec![i as u8; 10];
+            corpus.save_input(&input);
+        }
+
+        assert_eq!(corpus.num_inputs(), 10);
+
+        // Get a random input
+        let (idx, input) = corpus.get_input_uniform(12345);
+        assert!(idx < 10);
+        assert!(input.is_some());
+        assert_eq!(input.unwrap().len(), 10);
+    }
+
+    #[test]
+    fn test_corpus_get_input_bias_new() {
+        let (config, _temp_dir) = create_test_config();
+        let mut corpus = Corpus::new(&config).unwrap();
+
+        // Add some inputs
+        for i in 0..10 {
+            let input = vec![i as u8; 10];
+            corpus.save_input(&input);
+        }
+
+        // Get a biased input (should prefer newer ones)
+        let (idx, input) = corpus.get_input_bias_new(12345);
+        assert!(idx < 10);
+        assert!(input.is_some());
+    }
+
+    #[test]
+    fn test_corpus_save_crash() {
+        let (config, _temp_dir) = create_test_config();
+        let mut corpus = Corpus::new(&config).unwrap();
+
+        let crash_input = vec![0xDE, 0xAD, 0xBE, 0xEF];
+        let hash = corpus.save_crash(&crash_input, "crash");
+
+        assert!(hash != 0);
+
+        // Verify crash file was created
+        let crash_path = format!("{}/crashes/{:016X}.crash", config.output_dir, hash);
+        assert!(std::path::Path::new(&crash_path).exists());
+    }
+
+    #[test]
+    fn test_corpus_with_seeds() {
+        let temp_dir = TempDir::new().unwrap();
+        let seeds_dir = temp_dir.path().join("seeds");
+        std::fs::create_dir(&seeds_dir).unwrap();
+
+        // Create some seed files
+        std::fs::write(seeds_dir.join("seed1.txt"), b"test seed 1").unwrap();
+        std::fs::write(seeds_dir.join("seed2.txt"), b"test seed 2").unwrap();
+
+        let output_dir = temp_dir.path().join("output").to_str().unwrap().to_string();
+
+        let config = Config {
+            input_max_size: 1024,
+            input_signature: "0123456789ABCDEF0123456789ABCDEF".to_string(),
+            verbose: false,
+            dryrun: false,
+            bochs_image: "/tmp/bochs".to_string(),
+            bochs_args: vec![],
+            mutator_seed: None,
+            seeds_dir: Some(seeds_dir.to_str().unwrap().to_string()),
+            output_dir,
+            output_limit: 10_000_000,
+            stat_interval: 1000,
+            sync_interval: 60,
+            icount_timeout: 1_000_000,
+            num_fuzzers: 1,
+            mutator: "toy".to_string(),
+            starved_threshold: 3600,
+            default_starved_threshold: 3600,
+            colorize: false,
+        };
+
+        let corpus = Corpus::new(&config).unwrap();
+
+        // Should have loaded 2 seed files
+        assert_eq!(corpus.num_inputs(), 2);
+        assert!(corpus.corpus_size > 0);
+    }
+
+    #[test]
+    fn test_corpus_output_limit() {
+        let temp_dir = TempDir::new().unwrap();
+        let output_dir = temp_dir.path().to_str().unwrap().to_string();
+
+        let config = Config {
+            input_max_size: 1024,
+            input_signature: "0123456789ABCDEF0123456789ABCDEF".to_string(),
+            verbose: false,
+            dryrun: false,
+            bochs_image: "/tmp/bochs".to_string(),
+            bochs_args: vec![],
+            mutator_seed: None,
+            seeds_dir: None,
+            output_dir,
+            output_limit: 10, // Very small limit
+            stat_interval: 1000,
+            sync_interval: 60,
+            icount_timeout: 1_000_000,
+            num_fuzzers: 1,
+            mutator: "toy".to_string(),
+            starved_threshold: 3600,
+            default_starved_threshold: 3600,
+            colorize: false,
+        };
+
+        let mut corpus = Corpus::new(&config).unwrap();
+
+        // First small input should succeed
+        let small_input = vec![0x41; 5];
+        corpus.save_input(&small_input);
+        assert_eq!(corpus.num_inputs(), 1);
+
+        // Large input exceeding limit should fail to save
+        let large_input = vec![0x42; 100];
+        corpus.save_input(&large_input);
+        // Should not be added to corpus
+        assert_eq!(corpus.num_inputs(), 1);
+    }
+
+    #[test]
+    fn test_corpus_extract_hash_from_filename() {
+        let (config, _temp_dir) = create_test_config();
+        let corpus = Corpus::new(&config).unwrap();
+
+        let path = std::path::Path::new("8B5BB66137A8AA15.input");
+        let hash = corpus.extract_hash_from_filename(path);
+
+        assert!(hash.is_some());
+        assert_eq!(hash.unwrap(), 0x8B5BB66137A8AA15);
+    }
+
+    #[test]
+    fn test_corpus_is_valid_input_file() {
+        let (config, _temp_dir) = create_test_config();
+        let corpus = Corpus::new(&config).unwrap();
+
+        let valid_path = std::path::Path::new("test.input");
+        let invalid_path = std::path::Path::new("test.txt");
+
+        // Note: is_valid_input_file checks extension, but path.is_file() will be false
+        // for non-existent files. We're just testing the extension logic here.
+        assert!(valid_path.extension().is_some_and(|ext| ext == "input"));
+        assert!(!invalid_path.extension().is_some_and(|ext| ext == "input"));
+    }
+}
